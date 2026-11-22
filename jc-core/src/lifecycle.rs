@@ -88,15 +88,21 @@ pub fn pane_action(
   match job.state {
     JobState::Running => PaneAction::Attach(job.short.clone()),
     JobState::Absent => PaneAction::Hold(gone(s, &job.short)),
-    JobState::Failed => {
-      PaneAction::Hold(s.op_error().unwrap_or("its job failed to start").to_string())
-    }
+    JobState::Failed => PaneAction::Hold(match s.op_error() {
+      Some(error) => format!("{error}; {}", not_running(s, &job.short)),
+      None => not_running(s, &job.short),
+    }),
     _ if woke => PaneAction::Attach(job.short.clone()),
-    _ if stopped_since => PaneAction::Hold(
+    _ if stopped_since => PaneAction::Hold(format!(
       "stopped through Cira; it attaches again once it runs (a message wakes it), or by \
-       \"Attach this session\" in Cmd-Shift-P"
-        .into(),
-    ),
+       \"Attach this session\" in Cmd-Shift-P; {}",
+      match taken(s) {
+        Some(taken) => taken,
+        None if can_start_again(Some(s)) =>
+          format!("{START_AGAIN} runs it again and clears the stop"),
+        None => "Cira does not start it again now".into(),
+      }
+    )),
     JobState::Stopped | JobState::Unknown => PaneAction::Attach(job.short.clone()),
   }
 }
@@ -105,8 +111,10 @@ pub fn pane_action(
 const START_AGAIN: &str = "Cmd-Shift-P → \"Start this session again\"";
 
 /// Whether the pane offers "Start this session again" (`cira session start`,
-/// Cira PLAN TMUX-16): Cira runs the session, has not removed it, Claude Code
-/// no longer has its job (or Cira's start of one failed: TMUX-25), no other
+/// Cira PLAN TMUX-16): Cira runs the session, has not removed it, its job does
+/// not run (Claude Code no longer has it, or lists it stopped or failed, which
+/// Cira's start answers with `claude respawn`: Cira DESIGN 12 rule 3a, PLAN
+/// SES-35, jc PLAN JC-02; or Cira's start of one failed: TMUX-25), no other
 /// session holds that job or continues it (Cira would start nothing), and no
 /// operation or fork is under way. Only Jay's asking starts it, a session he
 /// stopped included.
@@ -119,21 +127,40 @@ pub fn can_start_again(session: Option<&Session>) -> bool {
       && !s.op_running()
       && s.mode_pending != ModePending::Due
       && match &s.job {
-        Some(job) => job.state == JobState::Absent,
+        Some(job) => matches!(job.state, JobState::Absent | JobState::Stopped | JobState::Failed),
         None => s.op_error().is_some(),
       }
   })
 }
 
+/// What a pane whose job Claude lists failed says: Cira's words for it (its
+/// page's `NOT_RUNNING`), with how Jay asks when [`can_start_again`].
+fn not_running(s: &Session, short: &str) -> String {
+  let not_running = format!("its job {short} is not running");
+  match taken(s) {
+    Some(taken) => format!("{not_running}; {taken}"),
+    None if can_start_again(Some(s)) => {
+      format!("{not_running}; a message to it, or {START_AGAIN}, runs it again")
+    }
+    None => not_running,
+  }
+}
+
+/// The session that holds `s`'s job or continues its conversation, in words:
+/// why [`can_start_again`] offers nothing, which the pane says instead.
+fn taken(s: &Session) -> Option<String> {
+  if let Some(h) = &s.held_by {
+    let name = h.label.as_deref().unwrap_or(&h.session);
+    return Some(format!("session {name} (project {}) holds it now", h.project));
+  }
+  s.continued_by.as_ref().map(|by| format!("session {by} continues its conversation"))
+}
+
 /// What a pane whose job is gone says ([`can_start_again`]).
 fn gone(s: &Session, short: &str) -> String {
   let gone = format!("its job {short} is gone");
-  if let Some(h) = &s.held_by {
-    let name = h.label.as_deref().unwrap_or(&h.session);
-    return format!("{gone}; session {name} (project {}) holds it now", h.project);
-  }
-  if let Some(by) = &s.continued_by {
-    return format!("{gone}; session {by} continues its conversation");
+  if let Some(taken) = taken(s) {
+    return format!("{gone}; {taken}");
   }
   if !can_start_again(Some(s)) {
     return gone;
@@ -1140,6 +1167,82 @@ mod tests {
       assert!(!can_start_again(Some(s)), "{s:?}");
       let why = hold(s);
       assert!(!why.contains("Start this session again") && why.contains(other), "{why}");
+    }
+  }
+
+  /// jc PLAN JC-02, after Cira PLAN SES-35: a job that crashed while idle
+  /// is listed stopped or failed (`done`, no pid), and Claude Code does not
+  /// bring it back; Cira's start of it runs `claude respawn` (Cira DESIGN 12,
+  /// rule 3a). jcc offers that start for those states as Cira's page does, and
+  /// its pane says so in Cira's words.
+  #[test]
+  fn a_stopped_or_failed_job_offers_to_start_it_again() {
+    for state in ["stopped", "failed"] {
+      let s = session(serde_json::json!({ "job": job("eb3c2f7e", state) }));
+      assert!(can_start_again(Some(&s)), "{state}: Cira's page offers it");
+      let stopped = session(serde_json::json!({
+        "job": job("eb3c2f7e", state), "stopped_at": STOPPED_AT_200
+      }));
+      assert!(can_start_again(Some(&stopped)), "{state}: Jay may start a session he stopped");
+      match pane_action(Some(&stopped), true, None, Some(at(100))) {
+        PaneAction::Hold(why) => {
+          assert!(
+            why.contains("Start this session again") && why.contains("runs it again"),
+            "{why}"
+          )
+        }
+        other => panic!("{state}: not held: {other:?}"),
+      }
+      // Held by another, continued, removed, busy or not Cira's: nothing offered.
+      let holder = serde_json::json!({ "project": "p", "session": "c-2" });
+      let op = serde_json::json!({ "op": "mode", "running": true, "at": "x" });
+      for extra in [
+        serde_json::json!({ "held_by": holder }),
+        serde_json::json!({ "continued_by": "c-3" }),
+        serde_json::json!({ "removed_at": STOPPED_AT_200 }),
+        serde_json::json!({ "op": op }),
+        serde_json::json!({ "mode_pending": "due" }),
+        serde_json::json!({ "owned": false }),
+      ] {
+        let mut life = serde_json::json!({ "job": job("eb3c2f7e", state) });
+        life.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let s = session(life);
+        assert!(!can_start_again(Some(&s)), "{state}: {s:?}");
+      }
+    }
+    // Review P1: held or continued, the pane names that session, for a failed
+    // job and for one stopped through Cira alike, and offers nothing.
+    let holder = serde_json::json!({ "project": "p", "session": "c-2", "label": "newer" });
+    for (extra, other) in [
+      (serde_json::json!({ "held_by": holder }), "newer"),
+      (serde_json::json!({ "continued_by": "c-3" }), "c-3"),
+    ] {
+      for state in ["failed", "stopped"] {
+        let mut life =
+          serde_json::json!({ "job": job("eb3c2f7e", state), "stopped_at": STOPPED_AT_200 });
+        life.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        match pane_action(Some(&session(life)), true, None, Some(at(100))) {
+          PaneAction::Hold(why) => {
+            assert!(why.contains(other) && !why.contains("Start this session again"), "{why}")
+          }
+          other => panic!("{state}: not held: {other:?}"),
+        }
+      }
+    }
+    // A failed job's pane says what start again does.
+    let s = session(serde_json::json!({ "job": job("eb3c2f7e", "failed") }));
+    match pane_action(Some(&s), true, None, None) {
+      PaneAction::Hold(why) => assert!(
+        why.contains("eb3c2f7e")
+          && why.contains("not running; a message to it, or Cmd-Shift-P → \"Start this session again\", runs it again"),
+        "{why}"
+      ),
+      other => panic!("not held: {other:?}"),
+    }
+    // Running and unknown stay unoffered.
+    for state in ["running", "unknown"] {
+      let s = session(serde_json::json!({ "job": job("eb3c2f7e", state) }));
+      assert!(!can_start_again(Some(&s)), "{state}");
     }
   }
 

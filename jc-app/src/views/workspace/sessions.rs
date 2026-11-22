@@ -975,9 +975,9 @@ impl Workspace {
   }
 
   /// "Start this session again" (Cira PLAN TMUX-16): ask Cira to run the
-  /// active session's gone job again, in its mode (`cira session start`).
-  /// Jay asked, so the pane attaches to the job Cira binds even if he had
-  /// stopped it; the pane says what Cira does.
+  /// active session's job again, in its mode, when it does not run
+  /// (`cira session start`). Jay asked, so the pane attaches to the job Cira
+  /// binds even if he had stopped it; the status line says what Cira answered.
   pub(super) fn start_active_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     let pi = self.active_project_index;
     self.panes[self.active_pane_index].read(cx).focus_content(window);
