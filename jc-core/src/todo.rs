@@ -161,6 +161,11 @@ pub struct TodoSession {
   pub dangerous_line_range: Option<Range<usize>>,
   pub messages: Vec<TodoMessage>,
   pub wait: Option<TodoWait>,
+  /// Byte offset where the heading's block ends: the start of the next `# ` or
+  /// `## ` heading of any kind (a `## [DELETED]` heading, or a top-level
+  /// section such as the user's own notes, ends it as surely as the next
+  /// session does), or the end of the document.
+  pub block_end: usize,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -315,12 +320,6 @@ impl TodoDocument {
 
   pub fn session_ids(&self) -> Vec<&str> {
     self.sessions.iter().map(|s| s.id.as_str()).collect()
-  }
-
-  /// Byte offset where the session at `index` ends (the start of the next
-  /// session heading, or end of document).
-  fn session_end_offset(&self, index: usize, text_len: usize) -> usize {
-    self.sessions.get(index + 1).map_or(text_len, |s| s.heading_byte_range.start)
   }
 }
 
@@ -601,6 +600,7 @@ fn finalize_session(
   if let Some(mut session) = current_session.take() {
     finalize_message_body(&mut session, boundary);
     finalize_wait_body(&mut session, boundary);
+    session.block_end = boundary;
     doc.sessions.push(session);
   }
 }
@@ -661,7 +661,7 @@ pub fn insert_wait_section(text: &str, doc: &TodoDocument, uuid: &str) -> Option
     new_text.push_str(&text[body_start..]);
     return Some(new_text);
   }
-  let end = doc.session_end_offset(index, text.len());
+  let end = session.block_end;
   let mut new_text = String::with_capacity(text.len() + 16);
   new_text.push_str(&text[..end]);
   // Ensure a blank line before the heading.
@@ -3021,5 +3021,68 @@ draft
     let out = insert_session_heading("", &parse_jcc(""), "first", "c-1");
     assert_eq!(out, "# Cira\n## first\n> cira=c-1\n\n### WAIT\n");
     assert_eq!(ids(&parse_jcc(&out)), ["c-1"]);
+  }
+
+  /// A `# Notes` section after the session section, with a `##` of its own
+  /// that is not a session.
+  const NOTES: &str = "# Notes\nmy notes\n## not a session\nmore\n";
+
+  /// Insert the WAIT of `id` into `text` (which ends in [`NOTES`]) and check
+  /// it lands at the end of the session's own block: the notes are unchanged
+  /// and the session now has a WAIT whose body stops before them.
+  fn assert_wait_inserted_before_notes(text: &str, flavor: Flavor, id: &str) {
+    let doc = parse(text, flavor);
+    let new_text = insert_wait_section(text, &doc, id).expect("the session had no WAIT");
+    let notes_at = new_text.find("# Notes").expect("notes heading kept");
+    assert_eq!(&new_text[notes_at..], NOTES, "the notes section changed:\n{new_text}");
+    assert_eq!(new_text.matches("### WAIT").count(), text.matches("### WAIT").count() + 1);
+    let after = parse(&new_text, flavor);
+    let wait = after.session_by_id(id).unwrap().wait.as_ref().expect("WAIT not in the session");
+    assert!(wait.heading_byte_range.start < notes_at, "WAIT inserted after the notes:\n{new_text}");
+  }
+
+  #[test]
+  fn insert_wait_section_for_the_last_session_stays_out_of_a_following_section() {
+    let text = format!("# Cira\n## A\n> cira=a\n\n### WAIT\n\n## B\n> cira=b\n\n{NOTES}");
+    assert_wait_inserted_before_notes(&text, Flavor::Jcc, "b");
+  }
+
+  #[test]
+  fn insert_wait_section_for_the_last_legacy_session_stays_out_of_a_following_section() {
+    let text = format!("# Claude\n## A\n> uuid=a\n## B\n> uuid=b\n### Message 0\nhi\n{NOTES}");
+    assert_wait_inserted_before_notes(&text, Flavor::Jc, "b");
+  }
+
+  #[test]
+  fn insert_wait_section_stops_at_a_deleted_heading() {
+    // `## [DELETED]` is not a session, but it still ends the session above it.
+    let text =
+      "# Cira\n## A\n> cira=a\n\n## [DELETED] old\n> cira=old\n## B\n> cira=b\n\n### WAIT\n";
+    let doc = parse_jcc(text);
+    let new_text = insert_wait_section(text, &doc, "a").unwrap();
+    assert!(
+      new_text.starts_with("# Cira\n## A\n> cira=a\n\n### WAIT\n## [DELETED] old\n"),
+      "{new_text}"
+    );
+    assert!(parse_jcc(&new_text).session_by_id("a").unwrap().wait.is_some());
+  }
+
+  #[test]
+  fn send_from_wait_of_the_last_session_leaves_a_following_section_alone() {
+    let text = format!("# Cira\n## A\n> cira=a\n\n## B\n> cira=b\n\n### WAIT\ndraft\n{NOTES}");
+    let doc = parse_jcc(&text);
+    let session = doc.session_by_id("b").unwrap();
+    let body = session.wait.as_ref().unwrap().body_byte_range.clone();
+    assert_eq!(body.end, text.find("# Notes").unwrap());
+    let sent = send_from_wait(&text, session, 0..0, None, test_now()).unwrap();
+    assert_eq!(sent.message_text, "draft");
+    assert!(sent.new_text.ends_with(&format!("### WAIT\n{NOTES}")), "{}", sent.new_text);
+  }
+
+  #[test]
+  fn stale_log_span_of_the_last_session_stops_before_a_following_section() {
+    let text = format!("# Cira\n## B\n> cira=b\n\n### Message 0\nold\n### Message 1\nnew\n{NOTES}");
+    let out = truncate_all_sessions(&text, Flavor::Jcc, 0).unwrap();
+    assert_eq!(out, format!("# Cira\n## B\n> cira=b\n\n{NOTES}"));
   }
 }
