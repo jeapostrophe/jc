@@ -117,6 +117,8 @@ independent units in worktrees.
       `None`. `SessionState::ActivityBaseline` and `Workspace::step_activity_baselines`
       are gone, and the policy is unit-tested (7 tests) where before it had none.
 
+- [ ] **[JC-01]** jc-core's todo parser does not track code fences: a `# ` line inside a message or a WAIT draft (a shell comment in a fenced snippet) reads as a section heading, ends the session's block and leaves `# Cira`/`# Claude`, so every later `## ` session disappears from the TODO pane, and a WAIT inserted for that session can land inside the message body. Harmed: Jay, whose sessions vanish from jcc after pasting a fenced snippet with a `#` comment. Found reviewing 6acff06 (2026-11-21); predates it.
+
 ### Scheduled Messages  ✅ shipped & verified working end-to-end (2026-07-13)
 **Purpose:** auto-resume a session after a Claude usage-limit reset — queue the message
 now, have jc submit it when the limit lifts. The `claude` process stays alive in the PTY
