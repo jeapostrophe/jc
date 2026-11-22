@@ -119,7 +119,7 @@ independent units in worktrees.
 
 - [ ] **[JC-01]** jc-core's todo parser does not track code fences: a `# ` line inside a message or a WAIT draft (a shell comment in a fenced snippet) reads as a section heading, ends the session's block and leaves `# Cira`/`# Claude`, so every later `## ` session disappears from the TODO pane, and a WAIT inserted for that session can land inside the message body. Harmed: Jay, whose sessions vanish from jcc after pasting a fenced snippet with a `#` comment. Found reviewing 6acff06 (2026-11-21); predates it.
 
-- [ ] **[JC-02]** jcc offers "Start this session again" only for a job Claude no longer has (`jc_core::lifecycle::can_start_again`, `JobState::Absent`), so a session whose job crashed and is listed stopped or done has no restart in jcc; offer it for `Stopped` and `Failed` too, as Cira's page does after Cira PLAN SES-35. (Jay, in chat 2026-11-21, of tiny-compute's crashed session: "Can you fix it? When I tried to open in the cira web app it didn't restart there either".)
+- [x] **[JC-02]** jcc offers "Start this session again" only for a job Claude no longer has (`jc_core::lifecycle::can_start_again`, `JobState::Absent`), so a session whose job crashed and is listed stopped or done has no restart in jcc; offer it for `Stopped` and `Failed` too, as Cira's page does after Cira PLAN SES-35. (Jay, in chat 2026-11-21, of tiny-compute's crashed session: "Can you fix it? When I tried to open in the cira web app it didn't restart there either".) Done in ee7e5ac.
   - **Waits on** cira:SES-35
 
 ### Scheduled Messages  ✅ shipped & verified working end-to-end (2026-07-13)
