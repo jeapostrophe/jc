@@ -200,9 +200,9 @@ impl Render for Workspace {
       div().flex_1().min_h_0().child(build_pane_wrapper(0, &self.panes[0])).into_any_element()
     } else {
       let mut resizable = h_resizable(("main-split", self.split_generation));
-      for i in 0..visible {
-        resizable = resizable
-          .child(resizable_panel().size(px(600.0)).child(build_pane_wrapper(i, &self.panes[i])));
+      for (i, pane) in self.panes.iter().take(visible).enumerate() {
+        resizable =
+          resizable.child(resizable_panel().size(px(600.0)).child(build_pane_wrapper(i, pane)));
       }
       resizable.into_any_element()
     };
