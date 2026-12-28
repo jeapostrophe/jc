@@ -95,6 +95,10 @@ pub struct Session {
   /// When `cira session stop` was last asked of it, RFC 3339.
   #[serde(default)]
   pub stopped_at: Option<String>,
+  /// Jay stopped it until he starts it (`cira session stop --until-started`,
+  /// Cira PLAN SES-57): Cira stops its job whoever brings it up.
+  #[serde(default)]
+  pub until_started: bool,
   /// When it was removed, RFC 3339: terminal.
   #[serde(default)]
   pub removed_at: Option<String>,

@@ -35,7 +35,8 @@ pub enum PaneAction {
 /// current job, except while an operation is in flight or a fork is due (it
 /// would attach to the job being replaced, and attaching resumes a stopped
 /// job), and except for a session stopped through Cira since `since`, which
-/// attaching would undo.
+/// attaching would undo. One stopped until Jay starts it is held whatever
+/// `since` says: attaching is no start, and Cira would stop the job again.
 pub fn pane_action(
   session: Option<&Session>,
   reachable: bool,
@@ -60,6 +61,12 @@ pub fn pane_action(
   }
   if let Some(op) = s.op.as_ref().filter(|_| s.op_running()) {
     return wait(&format!("waiting while Cira runs its {}…", op.op));
+  }
+  if s.until_started {
+    return match attached {
+      Some(_) => PaneAction::Keep,
+      None => PaneAction::Hold(until_started(s)),
+    };
   }
   if s.mode_pending == ModePending::Due {
     return wait(if s.dangerous { "becoming dangerous…" } else { "becoming auto…" });
@@ -104,6 +111,15 @@ pub fn pane_action(
       }
     )),
     JobState::Stopped | JobState::Unknown => PaneAction::Attach(job.short.clone()),
+  }
+}
+
+/// What the pane of a session stopped until Jay starts it says.
+fn until_started(s: &Session) -> String {
+  match taken(s) {
+    Some(taken) => format!("stopped until you start it; {taken}"),
+    None if can_start_again(Some(s)) => format!("stopped until you start it: {START_AGAIN}"),
+    None => format!("stopped until you start it: `cira session start {}`", s.id),
   }
 }
 
@@ -1115,6 +1131,31 @@ mod tests {
       "state": "working", "state_since": "1970-01-01T00:05:00Z"
     }));
     assert!(matches!(pane_action(Some(&s), true, None, Some(at(100))), PaneAction::Hold(_)));
+  }
+
+  /// Cira PLAN SES-57: a session stopped until Jay starts it is never attached,
+  /// which would resume its job, even when he asked for the attach after the
+  /// stop or its job came up for a moment, and the pane doesn't say a message
+  /// wakes it.
+  #[test]
+  fn a_session_stopped_until_started_is_held_whatever_since_says() {
+    for state in ["stopped", "running", "unknown"] {
+      let s = session(serde_json::json!({
+        "job": job("aaaa1111", state), "stopped_at": STOPPED_AT_200, "until_started": true
+      }));
+      for since in [None, Some(at(100)), Some(at(300))] {
+        let PaneAction::Hold(why) = pane_action(Some(&s), true, None, since) else {
+          panic!("{state}, since {since:?}: attached, which resumes it");
+        };
+        assert!(why.starts_with("stopped until you start it"), "{why}");
+        assert!(!why.contains("a message"), "{why}");
+      }
+      // A client still running ends by itself when Cira stops the job.
+      assert_eq!(pane_action(Some(&s), true, Some("aaaa1111"), None), PaneAction::Keep);
+    }
+    // Started again, it attaches as any running one.
+    let s = session(serde_json::json!({ "job": job("aaaa1111", "running") }));
+    assert_eq!(pane_action(Some(&s), true, None, None), attach("aaaa1111"));
   }
 
   /// Cira PLAN TMUX-16 (Jay, 2026-11-14): jcc printed "its job eb3c2f7e is
