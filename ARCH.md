@@ -128,7 +128,7 @@ Every Claude pane is a client of a Claude Code **background session that Cira ow
 
 | Marker | Entry |
 |---|---|
-| bold red `!` | A permission dialog is waiting, seen or not |
+| bold red `!` | A permission dialog is waiting, or its turn stopped on an API error (Cira's `failed`), seen or not |
 | red `*` | It finished a turn since it was last on screen |
 | green `…` | Its turn is over; background agents are still running (green as `>` is, so it never reads as gone; `marker_tone`) |
 | grey `x` | The session process has ended |

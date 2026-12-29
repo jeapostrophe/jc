@@ -179,6 +179,8 @@ pub enum State {
   Waiting,
   /// Showing a permission dialog.
   Dialog,
+  /// Its turn stopped on an API error, and it has not worked since.
+  Failed,
   Gone,
   /// A state added to Cira after this build.
   #[serde(other)]
@@ -327,7 +329,8 @@ pub fn dock_badge<'a>(
 /// The Cmd-P picker's mark for a running session (Cira PLAN TMUX-06).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Marker {
-  /// `!`: a permission dialog is waiting, seen or not.
+  /// `!`: a permission dialog is waiting, or its turn stopped on an API error
+  /// (Cira's `failed`), seen or not.
   Dialog,
   /// `*`: it finished a turn since it was last on screen.
   Finished,
@@ -349,7 +352,7 @@ impl Marker {
 }
 
 /// What jc's own hooks last said about a session: the fallback for a session
-/// Cira does not know, and the only source of an API-error stop.
+/// Cira does not know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookState {
   Working,
@@ -402,9 +405,9 @@ pub fn note_hook(
 /// and when it was last on screen (`seen`).
 ///
 /// Cira's state wins, but for a turn end jc's hooks saw after it: Cira missed
-/// that one (it was down, or the turn ended on an API error, which Cira has no
-/// state for). Cira's `waiting` and `gone` still win, since the same `Stop`
-/// reached Cira, which alone knows about background agents and process ends.
+/// that one (it was down). Cira's `waiting` and `gone` still win, since the same
+/// `Stop` reached Cira, which alone knows about background agents and process
+/// ends; and its `failed` wins over anything but a later `Stop`.
 /// `*` needs a turn end after `seen`; with `seen` unknown nothing is `*`.
 /// From hooks alone, `!` needs a dialog after `seen`, because no jc hook says
 /// a dialog was answered.
@@ -422,12 +425,13 @@ pub fn marker(
       (HookState::Working, _) => None,
     };
   };
-  let missed_end =
-    hook.filter(|&(h, at)| h.ends_turn() && since.is_none_or(|since| at > since)).map(|(_, at)| at);
+  let missed_end = hook.filter(|&(h, at)| h.ends_turn() && since.is_none_or(|since| at > since));
   match (state, missed_end) {
     (State::Waiting, _) => Some(Marker::Waiting),
     (State::Gone, _) => Some(Marker::Gone),
-    (_, Some(at)) => finished(at),
+    // The same `StopFailure` can reach jcc after Cira.
+    (State::Failed, None | Some((HookState::Failed, _))) => Some(Marker::Dialog),
+    (_, Some((_, at))) => finished(at),
     (State::Dialog, None) => Some(Marker::Dialog),
     (State::Idle, None) => since.and_then(finished),
     (State::Working | State::Unknown, None) => None,
@@ -1217,6 +1221,24 @@ mod tests {
     assert_eq!(marker(Some((State::Idle, Some(at(150)))), None, None), None, "never seen");
   }
 
+  /// Cira PLAN SES-60: a session Cira says `failed` shows `!` until Cira says it works, seen or
+  /// not, whatever jcc's own hooks said since: the same `StopFailure`, which can reach jcc after
+  /// Cira, or the prompt hook of a background notice Claude Code only recorded.
+  #[test]
+  fn a_session_stopped_on_an_api_error_keeps_its_mark() {
+    let json = br#"{"projects":[{"name":"p","sessions":[{"id":"s","state":"failed","state_since":"2026-12-28T14:37:02Z"}]}]}"#;
+    let state = Status::parse(json).unwrap().session("s").unwrap().state;
+    let failed = Some((state, Some(at(200))));
+    for seen in [None, Some(at(100)), Some(at(900))] {
+      for hook in [None, Some((HookState::Failed, at(201))), Some((HookState::Working, at(300)))] {
+        assert_eq!(marker(failed, hook, seen).map(Marker::glyph), Some("!"), "{seen:?} {hook:?}");
+      }
+    }
+    // A later turn's Stop that Cira missed (its daemon restarting): it worked since.
+    let finished = marker(failed, Some((HookState::Idle, at(300))), Some(at(100)));
+    assert_eq!(finished, Some(Marker::Finished));
+  }
+
   #[test]
   fn cira_wins_over_hooks_but_not_a_turn_end_it_missed() {
     let seen = Some(at(100));
@@ -1225,7 +1247,7 @@ mod tests {
     assert_eq!(marker(working, Some((HookState::Idle, at(150))), seen), None);
     assert_eq!(marker(working, Some((HookState::Failed, at(150))), seen), None);
     assert_eq!(marker(working, Some((HookState::Dialog, at(300))), seen), None);
-    // An API error after Cira's last state: Cira has no state for it.
+    // An API error Cira missed.
     assert_eq!(marker(working, Some((HookState::Failed, at(300))), seen), Some(Marker::Finished));
     // A Stop Cira missed (its daemon restarting): Cira still says working.
     assert_eq!(marker(working, Some((HookState::Idle, at(300))), seen), Some(Marker::Finished));

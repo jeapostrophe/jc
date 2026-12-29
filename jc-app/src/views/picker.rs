@@ -815,8 +815,8 @@ impl SessionPickerDelegate {
           // A running session's heading id is a true address; one still
           // starting has no heading yet.
           key: (!session.key.is_empty()).then(|| SessionKey::Id(session.key.clone())),
-          // The session on screen is the one you're looking at: only a dialog,
-          // which needs you whether seen or not, marks it. jc's marker is
+          // The session on screen is the one you're looking at: only `!`
+          // (a dialog, an API error), which needs you seen or not, marks it. jc's marker is
           // "Claude printed something since this session was last on screen"
           // (shown as finished, `*`); jcc's comes from Cira's session state.
           marker: match flavor {
@@ -1005,7 +1005,7 @@ impl PickerDelegate for SessionPickerDelegate {
             let mark =
               |m: Marker, label| legend_item(m.glyph(), marker_tone(m).color(theme), label, muted);
             vec![
-              mark(Marker::Dialog, "permission"),
+              mark(Marker::Dialog, "permission or error"),
               mark(Marker::Finished, "finished"),
               mark(Marker::Waiting, "agents"),
               mark(Marker::Gone, "gone"),
@@ -1069,7 +1069,8 @@ enum Row {
 
 /// A session-picker row's place (lower is higher), before `> last=`
 /// descending:
-///   - a session showing a permission dialog, any project (it is waiting on you);
+///   - a session showing a permission dialog or stopped on an API error, any
+///     project (it is waiting on you);
 ///   - this project's sessions, then other projects': each finished-since-seen
 ///     first ("where did the work move while I was elsewhere" is mostly a
 ///     cross-project question);
